@@ -56,7 +56,7 @@ add_subdirectory(lib/stm32hal)
 add_subdirectory(lib/cmsis_dsp)
 add_subdirectory(lib/freertos)
 add_subdirectory(lib/bsp_discovery)
-add_subdirectory(lib/tiny-usb)
+add_subdirectory(lib/)
 
 # ── Application ──────────────────────────────────────────────────────────────
 add_subdirectory(src)
