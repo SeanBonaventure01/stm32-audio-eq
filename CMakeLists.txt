@@ -41,9 +41,9 @@ add_compile_options(
 
 # ── Global compile definitions ───────────────────────────────────────────────
 add_compile_definitions(
-    STM32F407xx          # Device selector used by CMSIS / HAL headers
-    USE_HAL_DRIVER       # Enables the HAL abstraction layer
-    ARM_MATH_CM4         # Selects the Cortex-M4 CMSIS-DSP code paths
+    STM32F407xx                      # Device selector used by CMSIS / HAL headers
+    USE_HAL_DRIVER                   # Enables the HAL abstraction layer
+    ARM_MATH_CM4                     # Selects the Cortex-M4 CMSIS-DSP code paths
     $<$<CONFIG:Debug>:DEBUG>
 )
 
@@ -56,6 +56,7 @@ add_subdirectory(lib/stm32hal)
 add_subdirectory(lib/cmsis_dsp)
 add_subdirectory(lib/freertos)
 add_subdirectory(lib/bsp_discovery)
+add_subdirectory(lib/tiny-usb)
 
 # ── Application ──────────────────────────────────────────────────────────────
 add_subdirectory(src)
