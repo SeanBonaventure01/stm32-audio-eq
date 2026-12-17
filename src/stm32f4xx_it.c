@@ -25,3 +25,10 @@ void TIM2_IRQHandler(void)
 {
     HAL_TIM_IRQHandler(&audio_tim_handle);
 }
+
+extern DAC_HandleTypeDef out_dac;
+
+void DAC1_IRQHandler(void)
+{
+    HAL_DAC_IRQHandler(&out_dac);
+}
