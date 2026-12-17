@@ -2,6 +2,8 @@ set(LINKER_SCRIPT ${CMAKE_SOURCE_DIR}/linker/STM32F407VGTX_FLASH.ld)
 
 add_executable(${PROJECT_NAME}
     main.c
+    dac.c 
+    timer.c
     stm32f4xx_it.c
     usb.c
     usb_descriptors.c

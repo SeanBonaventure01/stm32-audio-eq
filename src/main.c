@@ -6,7 +6,8 @@
 #include "tusb.h"
 #include "usb.h"
 #include "stm32f4xx_hal_dac.h"
-
+#include "dac.h"
+#include "timer.h"
 /* ── FreeRTOS hooks ──────────────────────────────────────────────────────── */
 
 void vApplicationIdleHook(void)
@@ -95,9 +96,7 @@ const uint16_t sineLookupTable[] = {
 -49, -46, -43, -40, -37, -34, -31, -28, -25, -22, -19, -16,
 -13, -9, -6, -3};
 
-DAC_HandleTypeDef out_dac = {
-    .Instance = DAC1
-};
+
 TaskHandle_t app_task;
 static uint64_t counter = 0;
 uint32_t accum = 0;
@@ -105,7 +104,7 @@ uint32_t cos_phase_offset = 255/4;
 uint16_t size_scaler = 1;
 bool scale_sign =true;
 
-void audio_timer_isr(TIM_HandleTypeDef *htim)
+void audio_timer_isr(int id)
 {
   BaseType_t xHigherPriorityTaskWoken = pdFALSE;
   counter++;
@@ -117,11 +116,9 @@ void audio_timer_isr(TIM_HandleTypeDef *htim)
                         eSetBits,
                         &xHigherPriorityTaskWoken );
   }
-  HAL_GPIO_TogglePin(GPIOE, GPIO_PIN_7);
-  HAL_DAC_SetValue(&out_dac, DAC_CHANNEL_1, DAC_ALIGN_12B_R, (size_scaler * sineLookupTable[accum % 255]) + 2048);
-  HAL_DAC_Start(&out_dac, DAC_CHANNEL_1);
-  HAL_DAC_SetValue(&out_dac, DAC_CHANNEL_2, DAC_ALIGN_12B_R, (size_scaler  * sineLookupTable[(accum + cos_phase_offset) % 255]) + 2048);
-  HAL_DAC_Start(&out_dac, DAC_CHANNEL_2);
+
+  dac_write_channel(0, (size_scaler * sineLookupTable[accum % 255]) + 2048);
+  dac_write_channel(1, (size_scaler * sineLookupTable[(accum + cos_phase_offset) % 255]) + 2048);
 
   accum++;
   if (accum % 4000 == 0)
@@ -140,55 +137,6 @@ void audio_timer_isr(TIM_HandleTypeDef *htim)
 }
 
 bool timer_enabled = false;
-
-TIM_HandleTypeDef audio_tim_handle = {
-    .Instance = TIM2,
-    .Init = {
-        .Prescaler         = 0,
-        .CounterMode       = TIM_COUNTERMODE_DOWN,
-        .Period            = 875,    // 42 Mhz clk -> 48kHz signal
-        .ClockDivision     = TIM_CLOCKDIVISION_DIV1,
-        .RepetitionCounter = 0,
-        .AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE,
-    }
-};
-
-bool audio_timer_init(void)
-{
-    __HAL_RCC_TIM2_CLK_ENABLE();
-
-    HAL_NVIC_SetPriority(TIM2_IRQn, 6, 0);
-    HAL_NVIC_EnableIRQ(TIM2_IRQn);
-
-    if (HAL_TIM_Base_Init(&audio_tim_handle) != HAL_OK)
-        return false;
-
-    if (HAL_TIM_RegisterCallback(&audio_tim_handle, HAL_TIM_PERIOD_ELAPSED_CB_ID, audio_timer_isr) != HAL_OK)
-        return false;
-
-    /* Start_IT enables the update-event interrupt in the timer's DIER register.
-     * Plain Start() just runs the counter — no IRQ ever fires. */
-    if (HAL_TIM_Base_Start_IT(&audio_tim_handle) != HAL_OK)
-        return false;
-
-    return true;
-}
-
-void gpio_out_init(void)
-{
-  // Enable the clock for GPIO port A
-  __HAL_RCC_GPIOE_CLK_ENABLE();
-
-  // Init as strong push/pull
-  static GPIO_InitTypeDef pin_init = {
-    .Pin = GPIO_PIN_7,
-    .Mode = GPIO_MODE_OUTPUT_PP,
-    .Pull = GPIO_NOPULL,
-    .Speed = GPIO_SPEED_FREQ_MEDIUM  
-  };
-  HAL_GPIO_Init(GPIOE, &pin_init);
-  HAL_GPIO_WritePin(GPIOE, GPIO_PIN_7, 0);
-}
 
 /* ── Tasks ───────────────────────────────────────────────────────────────── */
 
@@ -218,7 +166,14 @@ static void vAppTask(void *pvParameters)
 {
   (void)pvParameters;
 
-  bool res = audio_timer_init();
+
+  bool init = dac_init(0x3) < 0;
+  init &= timer_init(48000, audio_timer_isr) < 0;
+
+  if (!init)
+  {
+    printf("Failed to init app!");
+  }
 
   while (1)
   {
@@ -228,54 +183,10 @@ static void vAppTask(void *pvParameters)
     }
     else
     {
-      if (res)
-      {
-        printf("Timer init succesfuly!\r\n");
-      }
-      else
-      {
-        printf("Timer init failed\r\n");
-      }
+
     }
   }
 }
-
-
-static void init_dac()
-{
-    // init DAC1 channel 0 with software trigger
-    __HAL_RCC_DAC_CLK_ENABLE();
-    // Enable the clock for GPIO port A
-    __HAL_RCC_GPIOA_CLK_ENABLE();
-
-    static GPIO_InitTypeDef dac1_pin = {
-        .Pin = GPIO_PIN_4,
-        .Mode = GPIO_MODE_ANALOG,
-        .Pull = GPIO_NOPULL,
-        .Speed = GPIO_SPEED_FREQ_MEDIUM  
-    };
-    HAL_GPIO_Init(GPIOA, &dac1_pin);
-    HAL_DAC_Init(&out_dac);
-    static DAC_ChannelConfTypeDef channel_config = {
-        .DAC_Trigger = DAC_TRIGGER_SOFTWARE,
-        .DAC_OutputBuffer = DAC_OUTPUTBUFFER_ENABLE
-    };
-    HAL_DAC_ConfigChannel(&out_dac, &channel_config, DAC_CHANNEL_1);
-    HAL_DAC_SetValue(&out_dac, DAC_CHANNEL_1, DAC_ALIGN_12B_R, 0);
-    HAL_DAC_Start(&out_dac, DAC_CHANNEL_1);
-
-    static GPIO_InitTypeDef dac2_pin = {
-        .Pin = GPIO_PIN_5,
-        .Mode = GPIO_MODE_ANALOG,
-        .Pull = GPIO_NOPULL,
-        .Speed = GPIO_SPEED_FREQ_MEDIUM  
-    };
-    HAL_GPIO_Init(GPIOA, &dac2_pin);
-    HAL_DAC_ConfigChannel(&out_dac, &channel_config, DAC_CHANNEL_2);
-    HAL_DAC_SetValue(&out_dac, DAC_CHANNEL_2, DAC_ALIGN_12B_R, 0);
-    HAL_DAC_Start(&out_dac, DAC_CHANNEL_2);
-}
-
 
 /* ── main ────────────────────────────────────────────────────────────────── */
 
@@ -285,8 +196,6 @@ int main(void)
     SystemClock_Config();
     USB_Init();
     BSP_LED_Init(LED4);
-    gpio_out_init();
-    init_dac();
     xTaskCreate(vUsbTask,   "usb",   configMINIMAL_STACK_SIZE * 4, NULL, configMAX_PRIORITIES - 1, NULL);
     //xTaskCreate(vBlinkTask, "blink", configMINIMAL_STACK_SIZE * 4, NULL, 1, NULL);
     xTaskCreate(vAppTask, "app", configMINIMAL_STACK_SIZE * 4, NULL, 2, &app_task);
