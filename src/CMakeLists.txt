@@ -7,6 +7,7 @@ add_executable(${PROJECT_NAME}
     stm32f4xx_it.c
     usb.c
     usb_descriptors.c
+    draw_task.c
     ${CMAKE_SOURCE_DIR}/startup/startup_stm32f407vgtx.s
 )
 
