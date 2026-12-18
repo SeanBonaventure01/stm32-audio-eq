@@ -97,95 +97,146 @@ const uint16_t sineLookupTable[] = {
 -13, -9, -6, -3};
 
 
-TaskHandle_t app_task;
-static uint64_t counter = 0;
-uint32_t accum = 0;
-uint32_t cos_phase_offset = 255/4;
-uint16_t size_scaler = 1;
-bool scale_sign =true;
+TaskHandle_t draw_task;
+TaskHandle_t blink_task;
 
+#define SAMPLE_RATE_HZ (48000)
+#define BUFF_SIZE (1024)
+
+typedef struct {
+    uint16_t x;
+    uint16_t y;
+} point_t;
+
+typedef struct {
+    point_t data[BUFF_SIZE];
+    size_t len;
+} point_buffer_t;
+
+point_buffer_t buf1;
+point_buffer_t buf2;
+point_buffer_t *put_buf = &buf1;
+point_buffer_t *read_buf = &buf2;
+
+
+
+static uint16_t isr_pop_index = 0;
 void audio_timer_isr(int id)
 {
   BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-  counter++;
-  if (app_task && (counter % (5 * 48000) == 0))
+
+  // Pop front to back
+  if (isr_pop_index < read_buf->len - 1)
   {
-    //BSP_LED_Toggle(LED4);
-    xTaskNotifyFromISR( app_task,
-                        1,
-                        eSetBits,
-                        &xHigherPriorityTaskWoken );
+    dac_write_channel(0, read_buf->data[isr_pop_index].x);
+    dac_write_channel(1, read_buf->data[isr_pop_index].y);
+    isr_pop_index++;
   }
-
-  dac_write_channel(0, (size_scaler * sineLookupTable[accum % 255]) + 2048);
-  dac_write_channel(1, (size_scaler * sineLookupTable[(accum + cos_phase_offset) % 255]) + 2048);
-
-  accum++;
-  if (accum % 4000 == 0)
+  else
   {
-    size_scaler = scale_sign ? size_scaler + 1 : size_scaler - 1;
-    if (size_scaler > 14)
-    {
-        scale_sign = false;
-    }
-    else if (size_scaler == 1)
-    {
-        scale_sign = true;
-    }
+    // Swap the ping pong buffers
+    point_buffer_t *tmp = read_buf;
+    read_buf = put_buf;
+    put_buf = tmp;
+    isr_pop_index = 0;
+    // Notify draw task to draw next frame
+    vTaskNotifyGiveFromISR(draw_task, &xHigherPriorityTaskWoken);
   }
   portYIELD_FROM_ISR( xHigherPriorityTaskWoken );
 }
 
-bool timer_enabled = false;
-
 /* ── Tasks ───────────────────────────────────────────────────────────────── */
 
-static void vBlinkTask(void *pvParameters)
+#define TICK_PERIOD_MS (10)
+
+typedef struct {
+    uint32_t accum;
+    uint16_t size_scaler;
+    bool scale_sign;
+} draw_state_t;
+
+static void fill_buffer(point_buffer_t * buff, draw_state_t *state)
 {
-    (void)pvParameters;
-
-    BSP_LED_Init(LED4);
-    BSP_LED_Init(LED5);
-
-    uint32_t count = 0;
-    for (;;)
+    uint16_t samples_to_write = SAMPLE_RATE_HZ / BUFF_SIZE;
+    uint32_t cos_phase_offset = 255/4;
+    // Reset and refill buffer
+    buff->len = 0;
+    while (samples_to_write > 0)
     {
-        BSP_LED_Toggle(LED4);
+        point_t point = {
+            .x = (state->size_scaler * sineLookupTable[state->accum % 255]) + 2048,
+            .y = (state->size_scaler * sineLookupTable[(state->accum + cos_phase_offset) % 255]) + 2048
+        };
 
-        if (timer_enabled)
-            BSP_LED_On(LED5);
-        else
-            BSP_LED_Off(LED5);
-
-        printf("[%lu] blink\r\n", count++);
-        vTaskDelay(pdMS_TO_TICKS(5000));
+        // Enter a critical section for copying the data to the buffer
+        // This avoid us getting the used buffer swapped out mid copy
+        if (buff->len < BUFF_SIZE - 1)
+        {
+            buff->data[buff->len++] = point;
+        }
+        samples_to_write--;
+        state->accum++;
+        if (state->accum % 4000 == 0)
+        {
+            printf("Increasing scale...\n");
+            state->size_scaler = state->scale_sign ? state->size_scaler + 1 : state->size_scaler - 1;
+            if (state->size_scaler > 14)
+            {
+                state->scale_sign = false;
+            }
+            else if (state->size_scaler == 1)
+            {
+                state->scale_sign = true;
+            }
+        }
     }
 }
 
-static void vAppTask(void *pvParameters)
+static void vDrawTask(void *pvParameters)
 {
-  (void)pvParameters;
-
-
-  bool init = dac_init(0x3) < 0;
-  init &= timer_init(48000, audio_timer_isr) < 0;
-
-  if (!init)
-  {
-    printf("Failed to init app!");
-  }
-
-  while (1)
-  {
-    if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(10000)) == pdTRUE)
+    (void)pvParameters;
+    bool init = dac_init(0x3) < 0;
+    if (!init)
     {
+        printf("Failed to init app!");
+    }
+
+    // To start, we seed both buffers with all the data. Then we start the audio timer
+    // The audio timer will clear the first buffer, notify us to restart filling, and send
+    // from the next buffer
+    draw_state_t state = {
+        .accum = 0,
+        .size_scaler = 1,
+        .scale_sign = true
+    };
+    fill_buffer(read_buf, &state);
+    fill_buffer(put_buf, &state);
+
+    if (timer_init(48000, audio_timer_isr) < 0)
+    {
+        printf("Failed to init timer!");
+    }
+
+    // Start the actual draw loop. Once the audio driver reads through its buffer, it swaps 
+    // to the one we filled and notifies us to start again
+    uint64_t counter = 1;
+    while (1)
+    {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        fill_buffer(put_buf, &state);
         BSP_LED_Toggle(LED4);
-    }
-    else
-    {
 
     }
-  }
+}
+
+static void vBlinkTask(void *pvParameters)
+{
+    while (1)
+    {
+        vTaskDelay(pdMS_TO_TICKS(2500));
+        //BSP_LED_Toggle(LED4);
+        printf("Hello world");
+    }
 }
 
 /* ── main ────────────────────────────────────────────────────────────────── */
@@ -197,8 +248,8 @@ int main(void)
     USB_Init();
     BSP_LED_Init(LED4);
     xTaskCreate(vUsbTask,   "usb",   configMINIMAL_STACK_SIZE * 4, NULL, configMAX_PRIORITIES - 1, NULL);
-    //xTaskCreate(vBlinkTask, "blink", configMINIMAL_STACK_SIZE * 4, NULL, 1, NULL);
-    xTaskCreate(vAppTask, "app", configMINIMAL_STACK_SIZE * 4, NULL, 2, &app_task);
+    xTaskCreate(vBlinkTask, "blink", configMINIMAL_STACK_SIZE * 4, NULL, 1, &blink_task);
+    xTaskCreate(vDrawTask, "app", configMINIMAL_STACK_SIZE * 4, NULL, 2, &draw_task);
 
     vTaskStartScheduler();
 
